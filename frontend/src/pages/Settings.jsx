@@ -37,7 +37,7 @@ const Settings = () => {
   const [slackAlerts, setSlackAlerts] = useState(true);
   const [smsCriticalAlerts, setSmsCriticalAlerts] = useState(false);
   const [notificationEmail, setNotificationEmail] = useState('ops-alerts@chronosgrid.io');
-  const [slackWebhook, setSlackWebhook] = useState('https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX');
+const SLACK_WEBHOOK = "your-webhook-url-here";
 
   // Security panel state
   const [twoFactorAuth, setTwoFactorAuth] = useState(true);
