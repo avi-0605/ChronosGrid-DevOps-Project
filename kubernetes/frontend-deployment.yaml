@@ -1,0 +1,52 @@
+# Frontend deployment — 3 replicas of the nginx container serving the React build.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: chronosgrid
+  labels:
+    app: chronosgrid
+    component: frontend
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: chronosgrid
+      component: frontend
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: chronosgrid
+        component: frontend
+    spec:
+      containers:
+        - name: frontend
+          # Replace <ACCOUNT_ID> with your ECR registry (Terraform outputs it).
+          image: <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/chronosgrid-frontend:latest
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          # nginx serves /healthz (defined in frontend/nginx.conf).
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 5

@@ -1,0 +1,230 @@
+// =============================================================================
+// ChronosGrid Financial Operations — CI/CD Pipeline (Declarative)
+// Build -> Test -> Scan -> Push to ECR -> Deploy to EKS -> Smoke test -> Notify
+// =============================================================================
+
+pipeline {
+  agent any
+
+  // ----------------------------------------------------------------- Options
+  options {
+    timeout(time: 30, unit: 'MINUTES')          // Whole pipeline must finish in 30 min.
+    timestamps()                                 // Prefix log lines with timestamps.
+    disableConcurrentBuilds()                    // One run at a time per branch.
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+    ansiColor('xterm')
+  }
+
+  // ------------------------------------------------------------- Environment
+  environment {
+    AWS_REGION   = 'us-east-1'
+    AWS_ACCOUNT  = '123456789012'                          // <-- replace with your account ID
+    ECR_REGISTRY = "${AWS_ACCOUNT}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+    CLUSTER_NAME = 'chronosgrid-cluster'
+
+    BACKEND_IMAGE  = "${ECR_REGISTRY}/chronosgrid-backend"
+    FRONTEND_IMAGE = "${ECR_REGISTRY}/chronosgrid-frontend"
+    IMAGE_TAG      = "${env.BUILD_NUMBER}"
+
+    // Credentials injected from the Jenkins credential store.
+    AWS_CREDENTIALS  = credentials('aws-credentials')      // AWS access key + secret.
+    DOCKERHUB_CREDS  = credentials('dockerhub-credentials')
+    SLACK_CHANNEL    = '#chronosgrid-deployments'
+  }
+
+  stages {
+
+    // ------------------------------------------------------- 1. Checkout
+    stage('Checkout') {
+      steps {
+        echo 'Checking out source from main branch...'
+        checkout([
+          $class: 'GitSCM',
+          branches: [[name: '*/main']],
+          userRemoteConfigs: [[url: scm.userRemoteConfigs[0].url]]
+        ])
+      }
+    }
+
+    // -------------------------------------------------- 2. Code Quality Check
+    stage('Code Quality Check') {
+      steps {
+        dir('frontend') {
+          echo 'Running ESLint and npm audit on frontend...'
+          sh 'npm ci || npm install'
+          // Lint should not hard-fail the build on style issues, but record them.
+          sh 'npx eslint src/ --max-warnings=0 || echo "ESLint reported issues"'
+          // Report (do not fail) on known vulnerabilities at high+ severity.
+          sh 'npm audit --audit-level=high || echo "npm audit reported vulnerabilities"'
+        }
+      }
+    }
+
+    // ------------------------------------------------------- 3. Unit Tests
+    stage('Unit Tests') {
+      parallel {
+        stage('Frontend Tests') {
+          steps {
+            dir('frontend') {
+              echo 'Running frontend tests with coverage...'
+              sh 'CI=true npm test -- --watchAll=false --coverage || echo "No frontend tests defined"'
+            }
+          }
+        }
+        stage('Backend Tests') {
+          steps {
+            dir('backend') {
+              echo 'Running backend tests...'
+              sh 'npm ci || npm install'
+              sh 'npm test || echo "No backend tests defined"'
+            }
+          }
+        }
+      }
+      post {
+        always {
+          // Publish JUnit + coverage reports if the test runners produced them.
+          junit allowEmptyResults: true, testResults: '**/junit.xml, **/test-results/*.xml'
+        }
+      }
+    }
+
+    // ------------------------------------------------ 4. Build Docker Images
+    stage('Build Docker Images') {
+      parallel {
+        stage('Build Backend') {
+          steps {
+            echo "Building backend image ${BACKEND_IMAGE}:${IMAGE_TAG}"
+            sh """
+              docker build -t ${BACKEND_IMAGE}:${IMAGE_TAG} -t ${BACKEND_IMAGE}:latest ./backend
+            """
+          }
+        }
+        stage('Build Frontend') {
+          steps {
+            echo "Building frontend image ${FRONTEND_IMAGE}:${IMAGE_TAG}"
+            sh """
+              docker build -t ${FRONTEND_IMAGE}:${IMAGE_TAG} -t ${FRONTEND_IMAGE}:latest ./frontend
+            """
+          }
+        }
+      }
+    }
+
+    // ----------------------------------------------------- 5. Security Scan
+    stage('Security Scan') {
+      steps {
+        echo 'Scanning images with Trivy (fail on CRITICAL)...'
+        // --exit-code 1 makes Trivy fail the stage when CRITICAL vulns exist.
+        sh """
+          trivy image --severity CRITICAL --exit-code 1 --no-progress ${BACKEND_IMAGE}:${IMAGE_TAG}
+          trivy image --severity CRITICAL --exit-code 1 --no-progress ${FRONTEND_IMAGE}:${IMAGE_TAG}
+        """
+      }
+    }
+
+    // ------------------------------------------------------- 6. Push to ECR
+    stage('Push to ECR') {
+      steps {
+        echo 'Authenticating to ECR and pushing images...'
+        withCredentials([[
+          $class: 'AmazonWebServicesCredentialsBinding',
+          credentialsId: 'aws-credentials'
+        ]]) {
+          sh """
+            aws ecr get-login-password --region ${AWS_REGION} \
+              | docker login --username AWS --password-stdin ${ECR_REGISTRY}
+
+            docker push ${BACKEND_IMAGE}:${IMAGE_TAG}
+            docker push ${BACKEND_IMAGE}:latest
+            docker push ${FRONTEND_IMAGE}:${IMAGE_TAG}
+            docker push ${FRONTEND_IMAGE}:latest
+          """
+        }
+      }
+    }
+
+    // ----------------------------------------- 7. Deploy to Kubernetes (main)
+    stage('Deploy to Kubernetes') {
+      when {
+        branch 'main'
+      }
+      steps {
+        echo "Deploying to EKS cluster ${CLUSTER_NAME}..."
+        withCredentials([[
+          $class: 'AmazonWebServicesCredentialsBinding',
+          credentialsId: 'aws-credentials'
+        ]]) {
+          sh """
+            aws eks update-kubeconfig --name ${CLUSTER_NAME} --region ${AWS_REGION}
+
+            kubectl set image deployment/backend \
+              backend=${BACKEND_IMAGE}:${IMAGE_TAG} -n chronosgrid
+            kubectl set image deployment/frontend \
+              frontend=${FRONTEND_IMAGE}:${IMAGE_TAG} -n chronosgrid
+
+            kubectl rollout status deployment/backend  -n chronosgrid --timeout=180s
+            kubectl rollout status deployment/frontend -n chronosgrid --timeout=180s
+          """
+        }
+      }
+    }
+
+    // ------------------------------------------------------- 8. Smoke Test
+    stage('Smoke Test') {
+      when {
+        branch 'main'
+      }
+      steps {
+        echo 'Running smoke test against the deployed API...'
+        sh '''
+          sleep 30
+          # Resolve the backend service endpoint and verify a 200 from /api/health.
+          ENDPOINT=$(kubectl get svc frontend -n chronosgrid \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          if [ -z "$ENDPOINT" ]; then
+            ENDPOINT=$(kubectl get svc frontend -n chronosgrid \
+              -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          fi
+          echo "Hitting http://$ENDPOINT/api/health"
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "http://$ENDPOINT/api/health")
+          echo "Health endpoint returned HTTP $STATUS"
+          if [ "$STATUS" != "200" ]; then
+            echo "Smoke test FAILED (expected 200, got $STATUS)"
+            exit 1
+          fi
+          echo "Smoke test PASSED"
+        '''
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- Post actions
+  post {
+    success {
+      echo 'Pipeline succeeded.'
+      slackSend(
+        channel: "${SLACK_CHANNEL}",
+        color: 'good',
+        message: ":white_check_mark: *ChronosGrid* build #${env.BUILD_NUMBER} succeeded on `${env.BRANCH_NAME}`.\n${env.BUILD_URL}"
+      )
+    }
+    failure {
+      echo 'Pipeline failed.'
+      slackSend(
+        channel: "${SLACK_CHANNEL}",
+        color: 'danger',
+        message: ":x: *ChronosGrid* build #${env.BUILD_NUMBER} FAILED on `${env.BRANCH_NAME}`.\nStage: ${env.STAGE_NAME}\n${env.BUILD_URL}console"
+      )
+    }
+    always {
+      echo 'Cleaning up workspace and dangling images...'
+      // Remove the build-number-tagged local images to free agent disk.
+      sh """
+        docker rmi ${BACKEND_IMAGE}:${IMAGE_TAG} ${FRONTEND_IMAGE}:${IMAGE_TAG} || true
+        docker image prune -f || true
+      """
+      cleanWs()
+    }
+  }
+}

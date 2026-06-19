@@ -1,0 +1,87 @@
+# =============================================================================
+# Prometheus alerting rules for ChronosGrid
+# Loaded by prometheus.yml via rule_files.
+# =============================================================================
+
+groups:
+  - name: chronosgrid-availability
+    rules:
+      # Backend unreachable for 1 minute -> page immediately.
+      - alert: BackendDown
+        expr: up{job="chronosgrid-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backend API is down"
+          description: "The ChronosGrid backend has been unreachable for over 1 minute."
+
+      # RDS / database probe failing.
+      - alert: DatabaseDown
+        expr: pg_up == 0 or probe_success{instance=~".*5432.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database is unreachable"
+          description: "PostgreSQL/RDS has been unreachable for over 1 minute."
+
+      # A pod restarting more than 3 times in 5 minutes is crash-looping.
+      - alert: PodCrashLooping
+        expr: increase(kube_pod_container_status_restarts_total{namespace="chronosgrid"}[5m]) > 3
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pod {{ $labels.pod }} is crash-looping"
+          description: "Pod {{ $labels.pod }} restarted more than 3 times in the last 5 minutes."
+
+  - name: chronosgrid-performance
+    rules:
+      # Application error rate above 5% for 2 minutes.
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[2m]))
+            / sum(rate(http_requests_total[2m])) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High error rate (> 5%)"
+          description: "5xx error rate has exceeded 5% for more than 2 minutes."
+
+      # CPU utilization above 80% for 5 minutes.
+      - alert: HighCPU
+        expr: |
+          (sum(rate(container_cpu_usage_seconds_total{namespace="chronosgrid"}[5m])) by (pod)
+            / sum(kube_pod_container_resource_limits{namespace="chronosgrid",resource="cpu"}) by (pod)) > 0.80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ $labels.pod }}"
+          description: "CPU usage has been above 80% for 5 minutes."
+
+      # Memory utilization above 85% for 5 minutes.
+      - alert: HighMemory
+        expr: |
+          (sum(container_memory_working_set_bytes{namespace="chronosgrid"}) by (pod)
+            / sum(kube_pod_container_resource_limits{namespace="chronosgrid",resource="memory"}) by (pod)) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on {{ $labels.pod }}"
+          description: "Memory usage has been above 85% for 5 minutes."
+
+      # p99 request latency above 500ms.
+      - alert: HighTransactionLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High transaction latency (p99 > 500ms)"
+          description: "99th percentile request latency has exceeded 500ms."

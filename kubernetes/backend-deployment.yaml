@@ -1,0 +1,72 @@
+# Service account the backend runs as — also used by Vault's Kubernetes auth
+# role (bound_service_account_names="backend") to issue scoped secret tokens.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: backend
+  namespace: chronosgrid
+  labels:
+    app: chronosgrid
+    component: backend
+---
+# Backend API deployment — 3 replicas of the Express service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: chronosgrid
+  labels:
+    app: chronosgrid
+    component: backend
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: chronosgrid
+      component: backend
+  # Rolling update keeps the service available during deploys.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: chronosgrid
+        component: backend
+    spec:
+      serviceAccountName: backend
+      containers:
+        - name: backend
+          # Replace <ACCOUNT_ID> with your ECR registry (Terraform outputs it).
+          image: <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/chronosgrid-backend:latest
+          ports:
+            - containerPort: 5000
+          # Pull non-secret config and secret credentials as env vars.
+          envFrom:
+            - configMapRef:
+                name: chronosgrid-config
+            - secretRef:
+                name: chronosgrid-secret
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          # Liveness: restart the pod if the API stops responding.
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          # Readiness: only send traffic once the API is ready.
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 5

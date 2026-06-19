@@ -1,0 +1,8 @@
+# Namespace that isolates all ChronosGrid application resources.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chronosgrid
+  labels:
+    app: chronosgrid
+    environment: production

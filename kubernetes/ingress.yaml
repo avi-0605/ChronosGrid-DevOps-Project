@@ -1,0 +1,41 @@
+# Ingress routing external traffic to the frontend and backend services.
+# Uses the NGINX ingress controller. `/` goes to the frontend SPA and
+# `/api` is routed to the backend API service.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: chronosgrid-ingress
+  namespace: chronosgrid
+  labels:
+    app: chronosgrid
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /
+spec:
+  ingressClassName: nginx
+  # TLS placeholder — provide a real cert via cert-manager / a TLS secret.
+  tls:
+    - hosts:
+        - chronosgrid.example.com
+      secretName: chronosgrid-tls
+  rules:
+    - host: chronosgrid.example.com
+      http:
+        paths:
+          # API traffic -> backend service on port 5000.
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 5000
+          # Everything else -> frontend service on port 80.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

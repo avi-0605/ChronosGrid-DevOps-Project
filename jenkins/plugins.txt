@@ -1,0 +1,17 @@
+# Required Jenkins plugins for the ChronosGrid CI/CD pipeline.
+# Install via the Jenkins plugin manager or with:
+#   jenkins-plugin-cli --plugin-file plugins.txt
+
+git                     # Git SCM checkout
+docker-workflow         # docker.build / docker.image pipeline steps
+kubernetes              # Kubernetes agents + kubectl integration
+aws-credentials         # AmazonWebServicesCredentialsBinding for ECR/EKS
+pipeline-aws            # AWS steps (ecrLogin, withAWS) used in deploy stages
+slack                   # slackSend notifications
+workflow-aggregator     # Pipeline (declarative + scripted) core
+blueocean               # Blue Ocean visual pipeline UI
+junit                   # JUnit test result publishing
+cobertura               # Cobertura/coverage reporting
+ansicolor               # ANSI colored console output
+timestamper             # Timestamps in build logs
+credentials-binding     # withCredentials() binding

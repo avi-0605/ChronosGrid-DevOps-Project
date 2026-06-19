@@ -1,0 +1,93 @@
+# =============================================================================
+# Prometheus configuration for ChronosGrid
+# Scrapes Kubernetes pods, the backend API, node-exporter and blackbox-exporter.
+# =============================================================================
+
+global:
+  scrape_interval: 15s        # How often to scrape targets by default.
+  evaluation_interval: 15s    # How often to evaluate alerting rules.
+  external_labels:
+    cluster: chronosgrid
+    environment: production
+
+# Alertmanager targets (where fired alerts are sent).
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - "alertmanager:9093"
+
+# Alerting / recording rule files.
+rule_files:
+  - "alert-rules.yml"
+
+scrape_configs:
+  # ---------------------------------------------------------------- Self
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # ----------------------------------------------- Kubernetes pod discovery
+  # Scrapes any pod annotated with prometheus.io/scrape: "true".
+  - job_name: "kubernetes-pods"
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      # Use a custom metrics path if the pod declares one.
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      # Use a custom port if the pod declares one.
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      # Surface useful Kubernetes metadata as labels.
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: app
+
+  # ------------------------------------------------- Backend API metrics
+  # Direct scrape of the ChronosGrid backend metrics endpoint.
+  - job_name: "chronosgrid-backend"
+    metrics_path: /api/metrics
+    static_configs:
+      - targets: ["backend.chronosgrid.svc.cluster.local:5000"]
+        labels:
+          service: chronosgrid-backend
+
+  # ------------------------------------------------------- node-exporter
+  # System-level metrics (CPU, memory, disk) from every node.
+  - job_name: "node-exporter"
+    kubernetes_sd_configs:
+      - role: endpoints
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_endpoints_name]
+        action: keep
+        regex: node-exporter
+
+  # ----------------------------------------------------- blackbox-exporter
+  # Probes external/internal endpoints for availability + latency.
+  - job_name: "blackbox-http"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://frontend.chronosgrid.svc.cluster.local
+          - http://backend.chronosgrid.svc.cluster.local:5000/api/health
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

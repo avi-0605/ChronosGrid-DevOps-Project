@@ -1,0 +1,54 @@
+# =============================================================================
+# Elasticsearch configuration for ChronosGrid log storage.
+# =============================================================================
+
+# Cluster / node identity.
+cluster.name: chronosgrid-logs
+node.name: ${HOSTNAME}
+
+# Bind to all interfaces so other containers/pods can reach it.
+network.host: 0.0.0.0
+http.port: 9200
+
+# Single-node discovery (scale out by adding seed hosts + master nodes).
+discovery.type: single-node
+
+# Memory: lock the process heap to avoid swapping (set matching -Xms/-Xmx).
+bootstrap.memory_lock: true
+
+# Index defaults: 1 primary shard + 1 replica per index.
+# (For a single-node dev cluster, set number_of_replicas to 0 to go green.)
+index.number_of_shards: 1
+index.number_of_replicas: 1
+
+# ----------------------------------------------------------------------------
+# Index Lifecycle Management (ILM)
+# NOTE: ILM policies are applied via the _ilm API, not elasticsearch.yml.
+# The policy below should be created once after startup so that
+# chronosgrid-logs-* indices are deleted after 30 days:
+#
+#   PUT _ilm/policy/chronosgrid-logs-policy
+#   {
+#     "policy": {
+#       "phases": {
+#         "hot":    { "actions": { "rollover": { "max_age": "1d", "max_size": "50gb" } } },
+#         "delete": { "min_age": "30d", "actions": { "delete": {} } }
+#       }
+#     }
+#   }
+#
+#   PUT _index_template/chronosgrid-logs
+#   {
+#     "index_patterns": ["chronosgrid-logs-*"],
+#     "template": {
+#       "settings": {
+#         "index.lifecycle.name": "chronosgrid-logs-policy",
+#         "number_of_shards": 1,
+#         "number_of_replicas": 1
+#       }
+#     }
+#   }
+# ----------------------------------------------------------------------------
+
+# Security (enable in production; disabled here for local simplicity).
+xpack.security.enabled: false
